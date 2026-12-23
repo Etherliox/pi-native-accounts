@@ -1,0 +1,9 @@
+node_modules/
+*.tgz
+.pi/
+.env*
+auth.json
+settings.json
+*.log
+.npmrc
+tests/

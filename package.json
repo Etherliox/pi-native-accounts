@@ -1,0 +1,36 @@
+{
+  "name": "pi-native-accounts",
+  "version": "0.1.0",
+  "description": "Use multiple OpenAI Codex accounts in Pi with native OAuth and no extra runtime dependencies.",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "codex",
+    "multi-account"
+  ],
+  "type": "module",
+  "author": "Swar",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/EtherLiox/pi-native-accounts.git"
+  },
+  "homepage": "https://github.com/EtherLiox/pi-native-accounts#readme",
+  "bugs": {
+    "url": "https://github.com/EtherLiox/pi-native-accounts/issues"
+  },
+  "files": [
+    "index.ts",
+    "README.md",
+    "README.zh-CN.md"
+  ],
+  "pi": {
+    "extensions": [
+      "./index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*"
+  }
+}
