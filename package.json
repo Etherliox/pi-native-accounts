@@ -1,6 +1,6 @@
 {
   "name": "pi-native-accounts",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Use multiple OpenAI Codex accounts in Pi with native OAuth and no extra runtime dependencies.",
   "keywords": [
     "pi-package",

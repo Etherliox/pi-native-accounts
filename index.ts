@@ -16,58 +16,74 @@ function config(file: string) {
   throw new Error(`Cannot read ${file}. Check its format before adding accounts.`);
 }
 
-// Check the final request options after Pi applies OAuth refresh and any key overrides.
-function checkAccount(id: string, provider: string, token?: string) {
-  const saved = config('auth.json')[id];
-  if (provider === id && saved?.type === 'oauth' && token && token === saved.access &&
-      typeof saved.accountId === 'string' && saved.accountId) {
-    const parts = token.split('.');
-    if (parts.length === 3) {
-      try {
-        const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
-        if (payload?.['https://api.openai.com/auth']?.chatgpt_account_id === saved.accountId) return;
-      } catch {
-        // Never include token data or parser errors in diagnostics.
-      }
-    }
+type Login = { type?: unknown; access?: unknown; accountId?: unknown };
+
+function identity(saved: Login | undefined) {
+  if (saved?.type !== 'oauth' || typeof saved.access !== 'string' ||
+      typeof saved.accountId !== 'string' || !saved.accountId.trim()) return;
+  const parts = saved.access.split('.');
+  if (parts.length !== 3 || parts.some(part => !part)) return;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+    const auth = payload?.['https://api.openai.com/auth'];
+    if (auth?.chatgpt_account_id !== saved.accountId) return;
+    // Different users can share a workspace account ID.
+    const user = auth.chatgpt_user_id ?? auth.user_id ?? payload.sub;
+    if (user !== undefined && (typeof user !== 'string' || !user.trim())) return;
+    return { account: saved.accountId, user };
+  } catch {
+    // Never include token data or parser errors in diagnostics.
+    return;
   }
-  throw new Error(`Request blocked: cannot confirm the account for ${id}. Check /model and /login ${id}.`);
 }
 
 export default function accounts(pi: ExtensionAPI) {
   // Pi owns login, credential writes, refresh and logout.
   const custom = config('models.json').providers ?? {};
-  const saved = Object.entries(config('auth.json'))
+  const saved = Object.entries<Login>(config('auth.json'))
     .filter(([id, entry]) => id.startsWith(prefix) && valid.test(id.slice(prefix.length)) &&
-      (entry as { type?: string } | null)?.type === 'oauth' && !Object.hasOwn(custom, id))
-    .map(([id]) => id);
+      entry?.type === 'oauth' && !Object.hasOwn(custom, id));
 
   let codex: ReturnType<typeof builtinProviders>[number] | undefined;
-  function add(id: string) {
+  function add(id: string, initial?: Login) {
+    // Only new aliases (null) may bind on first use. Invalid logins stay blocked.
+    let pinned = initial ? identity(initial) : null;
+    function checkAccount(provider: string, token?: string) {
+      const saved = config('auth.json')[id];
+      const current = provider === id && identity(saved);
+      if (!current || pinned === undefined || !token) {
+        throw new Error(`Request blocked: cannot confirm the account for ${id}. Check /model, /login ${id} and /reload.`);
+      }
+      if (pinned && (current.account !== pinned.account || current.user !== pinned.user)) {
+        throw new Error(`Request blocked: account changed for ${id}. Verify the login before /reload.`);
+      }
+      if (token !== saved.access) {
+        throw new Error(`Request blocked: token differs from the saved login for ${id}. Try /reload and check API key overrides.`);
+      }
+      pinned ??= current;
+    }
+
     codex ??= builtinProviders().find(p => p.id === 'openai-codex');
     if (!codex?.auth.oauth) throw new Error('This Pi version does not provide Codex OAuth.');
     const base = codex;
     const label = id.slice(prefix.length);
     const name = `OpenAI Codex · ${label}`;
-    // Keep the alias in both catalogs without dropping non-chat models.
-    const models = base.getModels().map(model => ({ ...model, provider: id }));
-    const allModels = base.getAllModels?.().map(model => ({ ...model, provider: id })) ?? models;
     pi.registerProvider({
       ...codex, id, name,
-      auth: { oauth: { ...codex.auth.oauth, name } },
-      getModels: () => models,
-      getAllModels: () => allModels,
+      auth: { ...codex.auth, oauth: { ...codex.auth.oauth, name } },
+      getModels: () => base.getModels().map(model => ({ ...model, provider: id })),
+      getAllModels: () => (base.getAllModels?.() ?? base.getModels()).map(model => ({ ...model, provider: id })),
       stream(model, context, options) {
-        checkAccount(id, model.provider, options?.apiKey);
+        checkAccount(model.provider, options?.apiKey);
         return base.stream(model, context, options);
       },
       streamSimple(model, context, options) {
-        checkAccount(id, model.provider, options?.apiKey);
+        checkAccount(model.provider, options?.apiKey);
         return base.streamSimple(model, context, options);
       },
     });
   }
-  saved.forEach(add);
+  saved.forEach(([id, entry]) => add(id, entry));
 
   pi.registerCommand('account-add', {
     description: 'Prepare a Codex account for /login, e.g. /account-add work',
