@@ -16,8 +16,26 @@ function config(file: string) {
   throw new Error(`Cannot read ${file}. Check its format before adding accounts.`);
 }
 
+// Check the final request options after Pi applies OAuth refresh and any key overrides.
+function checkAccount(id: string, provider: string, token?: string) {
+  const saved = config('auth.json')[id];
+  if (provider === id && saved?.type === 'oauth' && token && token === saved.access &&
+      typeof saved.accountId === 'string' && saved.accountId) {
+    const parts = token.split('.');
+    if (parts.length === 3) {
+      try {
+        const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+        if (payload?.['https://api.openai.com/auth']?.chatgpt_account_id === saved.accountId) return;
+      } catch {
+        // Never include token data or parser errors in diagnostics.
+      }
+    }
+  }
+  throw new Error(`Request blocked: cannot confirm the account for ${id}. Check /model and /login ${id}.`);
+}
+
 export default function accounts(pi: ExtensionAPI) {
-  // Only discover names. Pi owns login, credential writes, refresh and logout.
+  // Pi owns login, credential writes, refresh and logout.
   const custom = config('models.json').providers ?? {};
   const saved = Object.entries(config('auth.json'))
     .filter(([id, entry]) => id.startsWith(prefix) && valid.test(id.slice(prefix.length)) &&
@@ -28,15 +46,25 @@ export default function accounts(pi: ExtensionAPI) {
   function add(id: string) {
     codex ??= builtinProviders().find(p => p.id === 'openai-codex');
     if (!codex?.auth.oauth) throw new Error('This Pi version does not provide Codex OAuth.');
+    const base = codex;
     const label = id.slice(prefix.length);
     const name = `OpenAI Codex · ${label}`;
-    // Both catalogs must retain the alias, including on responses used to resume sessions.
-    const models = codex.getModels().map(model => ({ ...model, provider: id }));
+    // Keep the alias in both catalogs without dropping non-chat models.
+    const models = base.getModels().map(model => ({ ...model, provider: id }));
+    const allModels = base.getAllModels?.().map(model => ({ ...model, provider: id })) ?? models;
     pi.registerProvider({
       ...codex, id, name,
       auth: { oauth: { ...codex.auth.oauth, name } },
       getModels: () => models,
-      getAllModels: () => models,
+      getAllModels: () => allModels,
+      stream(model, context, options) {
+        checkAccount(id, model.provider, options?.apiKey);
+        return base.stream(model, context, options);
+      },
+      streamSimple(model, context, options) {
+        checkAccount(id, model.provider, options?.apiKey);
+        return base.streamSimple(model, context, options);
+      },
     });
   }
   saved.forEach(add);
@@ -50,7 +78,8 @@ export default function accounts(pi: ExtensionAPI) {
         return;
       }
       const id = prefix + label;
-      if (ctx.modelRegistry.getProvider(id) || Object.hasOwn(custom, id) || Object.hasOwn(config('auth.json'), id)) {
+      const currentProviders = config('models.json').providers ?? {};
+      if (ctx.modelRegistry.getProvider(id) || Object.hasOwn(currentProviders, id) || Object.hasOwn(config('auth.json'), id)) {
         ctx.ui.notify(`${id} already exists. Choose another name or use /model.`, 'warning');
         return;
       }
